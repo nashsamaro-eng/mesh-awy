@@ -103,6 +103,11 @@ async function syncNotesFromDiscord() {
         );
         
         if (!exists) {
+          // Find the earliest timestamp from all files in this package
+          const earliestTimestamp = files.reduce((earliest, file) => {
+            return file.createdAt < earliest ? file.createdAt : earliest;
+          }, files[0].createdAt);
+          
           const notePackageData = {
             title: firstFile.title,
             description: null,
@@ -112,7 +117,7 @@ async function syncNotesFromDiscord() {
             previewImage: files[0].url,
           };
           
-          await storage.createNotePackage(notePackageData);
+          await storage.createNotePackage(notePackageData, earliestTimestamp);
           syncedCount++;
         }
       }
