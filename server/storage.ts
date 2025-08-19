@@ -3,7 +3,7 @@ import { randomUUID } from "crypto";
 
 export interface IStorage {
   // Note packages
-  createNotePackage(notePackage: InsertNotePackage): Promise<NotePackage>;
+  createNotePackage(notePackage: InsertNotePackage, customTimestamp?: Date): Promise<NotePackage>;
   getNotePackages(subject?: string, sortBy?: 'newest' | 'oldest'): Promise<NotePackage[]>;
   getNotePackageById(id: string): Promise<NotePackage | undefined>;
   
@@ -21,14 +21,14 @@ export class MemStorage implements IStorage {
     this.chatMessages = new Map();
   }
 
-  async createNotePackage(insertNotePackage: InsertNotePackage): Promise<NotePackage> {
+  async createNotePackage(insertNotePackage: InsertNotePackage, customTimestamp?: Date): Promise<NotePackage> {
     const id = randomUUID();
     const notePackage: NotePackage = {
       ...insertNotePackage,
       id,
       description: insertNotePackage.description || null,
       previewImage: insertNotePackage.previewImage || null,
-      createdAt: new Date(),
+      createdAt: customTimestamp || new Date(),
     };
     this.notePackages.set(id, notePackage);
     return notePackage;
