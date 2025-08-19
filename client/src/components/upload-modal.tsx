@@ -78,18 +78,23 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
   });
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files || []);
-    if (files.length > 10) {
+    const newFiles = Array.from(event.target.files || []);
+    const combinedFiles = [...selectedFiles, ...newFiles];
+    
+    if (combinedFiles.length > 10) {
       toast({
         variant: "destructive",
         title: "Too many files",
-        description: "You can upload a maximum of 10 files.",
+        description: "You can upload a maximum of 10 files. Please remove some files first.",
       });
       return;
     }
     
-    setSelectedFiles(files);
-    form.setValue('files', files);
+    setSelectedFiles(combinedFiles);
+    form.setValue('files', combinedFiles);
+    
+    // Reset the input so the same file can be selected again if needed
+    event.target.value = '';
   };
 
   const removeFile = (index: number) => {
@@ -215,32 +220,54 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
                     />
                     <label htmlFor="fileInput" className="cursor-pointer">
                       <Upload className="mx-auto h-8 w-8 text-slate-400 mb-2" />
-                      <p className="text-slate-600">Click to upload or drag and drop</p>
-                      <p className="text-sm text-slate-500">Images and PDFs up to 10 files</p>
+                      <p className="text-slate-600">
+                        {selectedFiles.length > 0 ? "Add more files" : "Click to upload or drag and drop"}
+                      </p>
+                      <p className="text-sm text-slate-500">
+                        Images and PDFs • {selectedFiles.length}/10 files selected
+                      </p>
                     </label>
                   </div>
                   
                   {selectedFiles.length > 0 && (
-                    <div className="mt-3 space-y-2">
-                      {selectedFiles.map((file, index) => (
-                        <div key={index} className="flex items-center justify-between bg-slate-50 p-2 rounded">
-                          <span className="text-sm text-slate-600 truncate">{file.name}</span>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs text-slate-500">
-                              {(file.size / 1024 / 1024).toFixed(2)} MB
-                            </span>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => removeFile(index)}
-                              data-testid={`button-remove-file-${index}`}
-                            >
-                              <X className="h-4 w-4" />
-                            </Button>
+                    <div className="mt-3">
+                      <div className="flex justify-between items-center mb-2">
+                        <span className="text-sm font-medium text-slate-700">Selected Files ({selectedFiles.length}/10)</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setSelectedFiles([]);
+                            form.setValue('files', []);
+                          }}
+                          className="text-red-600 hover:text-red-700"
+                          data-testid="button-clear-all"
+                        >
+                          Clear All
+                        </Button>
+                      </div>
+                      <div className="space-y-2 max-h-32 overflow-y-auto">
+                        {selectedFiles.map((file, index) => (
+                          <div key={`${file.name}-${index}`} className="flex items-center justify-between bg-slate-50 p-2 rounded">
+                            <span className="text-sm text-slate-600 truncate flex-1 mr-2">{file.name}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs text-slate-500">
+                                {(file.size / 1024 / 1024).toFixed(2)} MB
+                              </span>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => removeFile(index)}
+                                data-testid={`button-remove-file-${index}`}
+                              >
+                                <X className="h-4 w-4" />
+                              </Button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                   )}
                   <FormMessage />
