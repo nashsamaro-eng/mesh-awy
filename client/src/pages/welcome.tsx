@@ -1,11 +1,31 @@
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
-import { BookOpen, Bot } from "lucide-react";
+import { BookOpen, Bot, LogOut, User } from "lucide-react";
+import Auth from "./auth";
+import { useAuth } from "@/hooks/useAuth";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 
 export default function Welcome() {
   const [showButtons, setShowButtons] = useState(false);
   const [logoVisible, setLogoVisible] = useState(true);
+  const { user, isLoading, isAuthenticated, logout, setUser, isLoggingOut } = useAuth();
+  
+  const handleAuthSuccess = (authenticatedUser: any) => {
+    setUser(authenticatedUser);
+  };
+  
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <LoadingSpinner size="lg" />
+      </div>
+    );
+  }
+  
+  if (!isAuthenticated) {
+    return <Auth onAuthSuccess={handleAuthSuccess} />;
+  }
 
   useEffect(() => {
     // Check if user has already seen the animation this session
@@ -32,6 +52,35 @@ export default function Welcome() {
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-blue-50 via-white to-violet-50 px-4">
       <div className="text-center">
+        {/* User Info */}
+        {showButtons && (
+          <div className="mb-8 flex items-center justify-center gap-4 animate-slide-up">
+            <div className="flex items-center gap-2 text-slate-600">
+              <User className="h-5 w-5" />
+              <span>Welcome, {user?.name}!</span>
+              {user?.isAdmin && (
+                <span className="bg-gradient-to-r from-amber-400 to-orange-500 text-white text-xs px-2 py-1 rounded-full font-medium">
+                  Admin
+                </span>
+              )}
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={logout}
+              disabled={isLoggingOut}
+              data-testid="button-logout"
+            >
+              {isLoggingOut ? (
+                <LoadingSpinner size="sm" className="mr-2" />
+              ) : (
+                <LogOut className="h-4 w-4 mr-2" />
+              )}
+              Logout
+            </Button>
+          </div>
+        )}
+        
         {/* Welcome Logo Animation */}
         {logoVisible && (
           <div className="animate-fade-in mb-16">
