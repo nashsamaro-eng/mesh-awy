@@ -16,7 +16,13 @@ const discordClient = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages]
 });
 
-discordClient.login(DISCORD_BOT_TOKEN);
+discordClient.login(DISCORD_BOT_TOKEN).catch(console.error);
+
+discordClient.on('ready', () => {
+  console.log(`Discord bot logged in as ${discordClient.user?.tag}`);
+});
+
+discordClient.on('error', console.error);
 
 // Configure multer for memory storage (since we're sending to Discord)
 const storage_multer = multer.memoryStorage();
@@ -78,9 +84,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Upload files to Discord
+      if (!discordClient.isReady()) {
+        return res.status(500).json({ message: 'File storage service is not ready. Please try again in a moment.' });
+      }
+      
       const channel = await discordClient.channels.fetch(DISCORD_CHANNEL_ID) as TextChannel;
       if (!channel) {
-        return res.status(500).json({ message: 'Discord channel not accessible' });
+        return res.status(500).json({ message: 'File storage channel not accessible' });
       }
 
       const uploadedFiles = [];
@@ -122,7 +132,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.status(201).json(notePackage);
     } catch (error) {
       console.error("Upload error:", error);
-      res.status(400).json({ message: error instanceof Error ? error.message : "Invalid data" });
+      res.status(500).json({ message: error instanceof Error ? error.message : "File upload failed" });
     }
   });
 
@@ -195,7 +205,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Call OpenRouter API
-      const API_KEY = process.env.OPENROUTER_API_KEY || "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";
+      const API_KEY = process.env.OPENROUTER_API_KEY || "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";
       const MODEL = "google/gemma-3n-e4b-it:free";
       
       const systemPrompt = `You are an AI assistant helping Egyptian Thanawya Aama (secondary school) students. You can communicate in both Arabic and English. Your role is to help students understand concepts in chemistry, physics, mathematics, biology, Arabic, English, history, and geography. Always provide clear, educational responses that are appropriate for high school level students in Egypt. Be encouraging and supportive in your responses.`;
@@ -218,10 +228,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       if (!response.ok) {
+        console.error(`OpenRouter API error: ${response.status}`);
         if (response.status === 429) {
           return res.status(429).json({ message: "Rate limit reached. Please wait a moment before sending another message." });
         }
-        return res.status(response.status).json({ message: `OpenRouter API error: ${response.status}` });
+        if (response.status === 500) {
+          return res.status(500).json({ message: "AI service is temporarily unavailable. Please try again in a moment." });
+        }
+        if (response.status === 401) {
+          return res.status(500).json({ message: "AI service configuration error. Please contact support." });
+        }
+        return res.status(500).json({ message: `AI service error. Please try again later.` });
       }
 
       const data = await response.json();
