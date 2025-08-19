@@ -8,14 +8,25 @@ export default function Welcome() {
   const [logoVisible, setLogoVisible] = useState(true);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
+    // Check if user has already seen the animation this session
+    const hasSeenAnimation = sessionStorage.getItem('hasSeenWelcomeAnimation');
+    
+    if (hasSeenAnimation) {
+      // Skip animation, show buttons immediately
       setLogoVisible(false);
-      setTimeout(() => {
-        setShowButtons(true);
-      }, 500);
-    }, 3000);
+      setShowButtons(true);
+    } else {
+      // Play animation for first time
+      sessionStorage.setItem('hasSeenWelcomeAnimation', 'true');
+      const timer = setTimeout(() => {
+        setLogoVisible(false);
+        setTimeout(() => {
+          setShowButtons(true);
+        }, 500);
+      }, 3000);
 
-    return () => clearTimeout(timer);
+      return () => clearTimeout(timer);
+    }
   }, []);
 
   return (

@@ -218,6 +218,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
       if (!response.ok) {
+        if (response.status === 429) {
+          throw new Error('Rate limit reached. Please wait a moment before sending another message.');
+        }
         throw new Error(`OpenRouter API error: ${response.status}`);
       }
 
