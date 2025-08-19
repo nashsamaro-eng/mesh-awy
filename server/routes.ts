@@ -206,7 +206,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Call OpenRouter API
       const API_KEY = process.env.OPENROUTER_API_KEY || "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";
-      const MODEL = "google/gemma-3n-e4b-it:free";
+      const MODEL = "openai/gpt-oss-20b:free";
       
       const systemPrompt = `You are an AI assistant helping Egyptian Thanawya Aama (secondary school) students. You can communicate in both Arabic and English. Your role is to help students understand concepts in chemistry, physics, mathematics, biology, Arabic, English, history, and geography. Always provide clear, educational responses that are appropriate for high school level students in Egypt. Be encouraging and supportive in your responses.`;
 
@@ -237,6 +237,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         if (response.status === 401) {
           return res.status(500).json({ message: "AI service configuration error. Please contact support." });
+        }
+        if (response.status === 402) {
+          return res.status(500).json({ message: "AI service quota exceeded. Please try again later." });
         }
         return res.status(500).json({ message: `AI service error. Please try again later.` });
       }
