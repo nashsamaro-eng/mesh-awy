@@ -1,16 +1,20 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { insertNotePackageSchema, insertChatMessageSchema, SUBJECTS } from "@shared/schema";
+import { insertNotePackageSchema, insertChatMessageSchema, insertUserSchema, insertPendingNoteSchema, loginSchema, registerSchema, SUBJECTS } from "@shared/schema";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
-import { Client, GatewayIntentBits, TextChannel, AttachmentBuilder } from "discord.js";
+import { Client, GatewayIntentBits, TextChannel, AttachmentBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder, ComponentType } from "discord.js";
 import express from "express";
+import bcrypt from "bcrypt";
+import cookieParser from "cookie-parser";
 
 // Configure Discord Bot
 const DISCORD_BOT_TOKEN = "MTQwMDI1NzMwOTkyMTI0NzM0NA.GC06qQ.ounq0M3xuKLss8CRYQtunmsfT8kc3Svhja1vuM";
-const DISCORD_CHANNEL_ID = "1352654906481311756";
+const DISCORD_STORAGE_CHANNEL_ID = "1352654906481311756"; // Storage channel
+const DISCORD_USERS_CHANNEL_ID = "1407493079849504861"; // User registration channel
+const DISCORD_APPROVAL_CHANNEL_ID = "1352821942306078741"; // Approval channel
 
 const discordClient = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages]
@@ -25,12 +29,100 @@ discordClient.on('ready', async () => {
 
 discordClient.on('error', console.error);
 
+// Handle approval/rejection button interactions
+discordClient.on('interactionCreate', async interaction => {
+  if (!interaction.isButton()) return;
+  
+  const { customId, message } = interaction;
+  
+  if (customId === 'approve_note' || customId === 'reject_note') {
+    try {
+      // Find the pending note by Discord message ID
+      const pendingNotes = await storage.getPendingNotes();
+      const pendingNote = pendingNotes.find(note => note.discordMessageId === message.id);
+      
+      if (!pendingNote) {
+        await interaction.reply({ content: 'Pending note not found in database.', ephemeral: true });
+        return;
+      }
+      
+      if (customId === 'approve_note') {
+        // Move to storage channel and create approved note package
+        const storageChannel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
+        if (!storageChannel) {
+          await interaction.reply({ content: 'Storage channel not accessible.', ephemeral: true });
+          return;
+        }
+        
+        // Copy attachments to storage channel
+        const attachments = Array.from(message.attachments.values());
+        const attachmentBuilders = [];
+        
+        for (const attachment of attachments) {
+          const response = await fetch(attachment.url);
+          const buffer = await response.arrayBuffer();
+          attachmentBuilders.push(new AttachmentBuilder(Buffer.from(buffer), { name: attachment.name }));
+        }
+        
+        const storageMessage = await storageChannel.send({
+          content: `**Approved Note Package**\n📚 **Title:** ${pendingNote.title}\n📖 **Subject:** ${pendingNote.subject}\n👤 **Author:** ${pendingNote.authorName}\n📁 **Files:** ${attachments.length} files\n📊 **Total Size:** ${attachments.reduce((sum, att) => sum + att.size, 0) / 1024 / 1024} MB\n⏰ **Approved:** ${new Date().toLocaleString()}\n\n**Description:** ${pendingNote.description || 'None'}`,
+          files: attachmentBuilders
+        });
+        
+        // Create approved note package
+        const approvedNoteData = {
+          title: pendingNote.title,
+          description: pendingNote.description,
+          subject: pendingNote.subject,
+          authorId: pendingNote.authorId,
+          authorName: pendingNote.authorName,
+          files: [`/api/files/${storageMessage.id}`],
+          previewImage: `/api/files/${storageMessage.id}`,
+          isApproved: true,
+          approvalDiscordMessageId: storageMessage.id
+        };
+        
+        await storage.createNotePackage(approvedNoteData, pendingNote.createdAt);
+        
+        // Remove from pending
+        await storage.deletePendingNote(pendingNote.id);
+        
+        // Update the approval message
+        const updatedContent = message.content + `\n\n✅ **APPROVED** by ${interaction.user.username} at ${new Date().toLocaleString()}`;
+        await message.edit({ 
+          content: updatedContent, 
+          components: [] // Remove buttons
+        });
+        
+        await interaction.reply({ content: '✅ Note package approved and published!', ephemeral: true });
+        
+      } else if (customId === 'reject_note') {
+        // Remove from pending
+        await storage.deletePendingNote(pendingNote.id);
+        
+        // Update the approval message
+        const updatedContent = message.content + `\n\n❌ **REJECTED** by ${interaction.user.username} at ${new Date().toLocaleString()}`;
+        await message.edit({ 
+          content: updatedContent, 
+          components: [] // Remove buttons
+        });
+        
+        await interaction.reply({ content: '❌ Note package rejected and removed from pending.', ephemeral: true });
+      }
+      
+    } catch (error) {
+      console.error('Approval interaction error:', error);
+      await interaction.reply({ content: 'An error occurred while processing the approval.', ephemeral: true });
+    }
+  }
+});
+
 // Function to sync note packages from Discord messages
 async function syncNotesFromDiscord() {
   try {
     console.log('Syncing note packages from Discord...');
     
-    const channel = await discordClient.channels.fetch(DISCORD_CHANNEL_ID) as TextChannel;
+    const channel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
     if (!channel) {
       console.error('Discord channel not found for syncing');
       return;
@@ -88,42 +180,9 @@ async function syncNotesFromDiscord() {
       }
     }
 
-    // Create note packages from grouped messages
-    let syncedCount = 0;
-    for (const [key, files] of Array.from(notePackageGroups.entries())) {
-      if (files.length > 0) {
-        const firstFile = files[0];
-        
-        // Check if this note package already exists in storage
-        const existingPackages = await storage.getNotePackages();
-        const exists = existingPackages.some(pkg => 
-          pkg.title === firstFile.title && 
-          pkg.subject === firstFile.subject && 
-          pkg.authorName === firstFile.authorName
-        );
-        
-        if (!exists) {
-          // Find the earliest timestamp from all files in this package
-          const earliestTimestamp = files.reduce((earliest, file) => {
-            return file.createdAt < earliest ? file.createdAt : earliest;
-          }, files[0].createdAt);
-          
-          const notePackageData = {
-            title: firstFile.title,
-            description: null,
-            subject: firstFile.subject,
-            authorName: firstFile.authorName,
-            files: files.map((f: any) => f.url),
-            previewImage: files[0].url,
-          };
-          
-          await storage.createNotePackage(notePackageData, earliestTimestamp);
-          syncedCount++;
-        }
-      }
-    }
-    
-    console.log(`Synced ${syncedCount} note packages from Discord`);
+    // Skip syncing old Discord messages since they were created before authentication system
+    // These messages don't have author_id which is now required
+    console.log(`Found ${notePackageGroups.size} legacy note packages in Discord, but skipping sync since they were created before authentication system.`);
   } catch (error) {
     console.error('Error syncing from Discord:', error);
   }
@@ -151,7 +210,181 @@ const upload = multer({
   }
 });
 
+// Authentication middleware
+function requireAuth(req: any, res: any, next: any) {
+  const sessionId = req.cookies.sessionId;
+  if (!sessionId) {
+    return res.status(401).json({ message: 'Authentication required' });
+  }
+  
+  storage.getSessionById(sessionId).then(session => {
+    if (!session) {
+      return res.status(401).json({ message: 'Invalid session' });
+    }
+    
+    storage.getUserById(session.userId).then(user => {
+      if (!user) {
+        return res.status(401).json({ message: 'User not found' });
+      }
+      
+      req.user = user;
+      req.sessionId = sessionId;
+      next();
+    });
+  }).catch(err => {
+    console.error('Auth middleware error:', err);
+    return res.status(500).json({ message: 'Authentication error' });
+  });
+}
+
+// Admin middleware
+function requireAdmin(req: any, res: any, next: any) {
+  if (!req.user?.isAdmin) {
+    return res.status(403).json({ message: 'Admin access required' });
+  }
+  next();
+}
+
 export async function registerRoutes(app: Express): Promise<Server> {
+  app.use(cookieParser());
+  
+  // Create admin user on startup
+  setTimeout(async () => {
+    try {
+      const adminEmail = "mohamedeltanekhy51@gmail.com";
+      const existingAdmin = await storage.getUserByEmail(adminEmail);
+      if (!existingAdmin) {
+        const hashedPassword = await bcrypt.hash("Mahmoud123!", 10);
+        await storage.createUser({
+          name: "Mohamed Admin",
+          email: adminEmail,
+          password: hashedPassword,
+          isAdmin: true
+        });
+        console.log('Admin user created');
+      }
+    } catch (error) {
+      console.error('Error creating admin user:', error);
+    }
+  }, 2000);
+  
+  // Authentication endpoints
+  app.post('/api/register', async (req, res) => {
+    try {
+      const validatedData = registerSchema.parse(req.body);
+      
+      // Check if user already exists
+      const existingUser = await storage.getUserByEmail(validatedData.email);
+      if (existingUser) {
+        return res.status(400).json({ message: 'Email already registered' });
+      }
+      
+      // Hash password
+      const hashedPassword = await bcrypt.hash(validatedData.password, 10);
+      
+      // Create user
+      const user = await storage.createUser({
+        ...validatedData,
+        password: hashedPassword,
+        isAdmin: false
+      });
+      
+      // Store user info in Discord
+      try {
+        const usersChannel = await discordClient.channels.fetch(DISCORD_USERS_CHANNEL_ID) as TextChannel;
+        if (usersChannel) {
+          const message = await usersChannel.send({
+            content: `**New User Registration**\n👤 **Name:** ${user.name}\n📧 **Email:** ${user.email}\n🆔 **User ID:** ${user.id}\n⏰ **Registered:** ${new Date().toLocaleString()}`
+          });
+          
+          // Update user with Discord message ID
+          await storage.updateUser(user.id, { discordMessageId: message.id });
+        }
+      } catch (discordError) {
+        console.error('Discord registration error:', discordError);
+      }
+      
+      // Create session
+      const sessionId = randomUUID();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+      
+      await storage.createSession({
+        id: sessionId,
+        userId: user.id,
+        expiresAt
+      });
+      
+      // Set session cookie
+      res.cookie('sessionId', sessionId, {
+        httpOnly: true,
+        secure: false, // Set to true in production
+        maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+      });
+      
+      const { password, ...userWithoutPassword } = user;
+      res.status(201).json({ user: userWithoutPassword });
+    } catch (error) {
+      console.error('Registration error:', error);
+      res.status(400).json({ message: error instanceof Error ? error.message : 'Registration failed' });
+    }
+  });
+  
+  app.post('/api/login', async (req, res) => {
+    try {
+      const validatedData = loginSchema.parse(req.body);
+      
+      // Find user
+      const user = await storage.getUserByEmail(validatedData.email);
+      if (!user) {
+        return res.status(401).json({ message: 'Invalid email or password' });
+      }
+      
+      // Check password
+      const isValidPassword = await bcrypt.compare(validatedData.password, user.password);
+      if (!isValidPassword) {
+        return res.status(401).json({ message: 'Invalid email or password' });
+      }
+      
+      // Create session
+      const sessionId = randomUUID();
+      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+      
+      await storage.createSession({
+        id: sessionId,
+        userId: user.id,
+        expiresAt
+      });
+      
+      // Set session cookie
+      res.cookie('sessionId', sessionId, {
+        httpOnly: true,
+        secure: false, // Set to true in production
+        maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+      });
+      
+      const { password, ...userWithoutPassword } = user;
+      res.json({ user: userWithoutPassword });
+    } catch (error) {
+      console.error('Login error:', error);
+      res.status(400).json({ message: error instanceof Error ? error.message : 'Login failed' });
+    }
+  });
+  
+  app.post('/api/logout', requireAuth, async (req: any, res) => {
+    try {
+      await storage.deleteSession(req.sessionId);
+      res.clearCookie('sessionId');
+      res.json({ message: 'Logged out successfully' });
+    } catch (error) {
+      console.error('Logout error:', error);
+      res.status(500).json({ message: 'Logout failed' });
+    }
+  });
+  
+  app.get('/api/user', requireAuth, async (req: any, res) => {
+    const { password, ...userWithoutPassword } = req.user;
+    res.json({ user: userWithoutPassword });
+  });
   
   // Manual sync endpoint (optional, for testing)
   app.post('/api/sync-discord', async (req, res) => {
@@ -164,13 +397,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
   
-  // Get all note packages with optional filtering
+  // Get all note packages with optional filtering (only approved packages for regular users)
   app.get("/api/note-packages", async (req, res) => {
     try {
       const { subject, sortBy } = req.query;
       const packages = await storage.getNotePackages(
         subject as string, 
-        sortBy as 'newest' | 'oldest'
+        sortBy as 'newest' | 'oldest',
+        true // Only approved packages
       );
       res.json(packages);
     } catch (error) {
@@ -191,61 +425,123 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Upload new note package
-  app.post("/api/note-packages", upload.array('files', 10), async (req, res) => {
+  // Upload new note package (requires authentication)
+  app.post("/api/note-packages", requireAuth, upload.array('files', 10), async (req: any, res) => {
     try {
       const files = req.files as Express.Multer.File[];
       if (!files || files.length === 0) {
         return res.status(400).json({ message: "No files uploaded" });
       }
 
-      // Upload files to Discord
-      if (!discordClient.isReady()) {
-        return res.status(500).json({ message: 'File storage service is not ready. Please try again in a moment.' });
-      }
+      const user = req.user;
       
-      const channel = await discordClient.channels.fetch(DISCORD_CHANNEL_ID) as TextChannel;
-      if (!channel) {
-        return res.status(500).json({ message: 'File storage channel not accessible' });
-      }
+      // Check if user is admin for direct approval
+      if (user.isAdmin) {
+        // Admin: Upload directly to storage channel and approve immediately
+        if (!discordClient.isReady()) {
+          return res.status(500).json({ message: 'File storage service is not ready. Please try again in a moment.' });
+        }
+        
+        const storageChannel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
+        if (!storageChannel) {
+          return res.status(500).json({ message: 'File storage channel not accessible' });
+        }
 
-      const uploadedFiles = [];
-      const fileMessageIds = [];
-      
-      for (const file of files) {
-        const attachment = new AttachmentBuilder(file.buffer, { name: file.originalname });
+        const uploadedFiles = [];
+        
+        // Upload all files as a single message (package)
+        const attachments = files.map(file => new AttachmentBuilder(file.buffer, { name: file.originalname }));
         
         const noteInfo = {
           title: req.body.title,
           subject: req.body.subject,
-          authorName: req.body.authorName,
-          fileName: file.originalname,
-          fileSize: file.size,
+          authorName: req.body.authorName || user.name,
+          fileCount: files.length,
+          totalSize: files.reduce((sum, file) => sum + file.size, 0),
           uploadedAt: new Date().toISOString()
         };
         
-        const message = await channel.send({
-          content: `**Note Upload**\n📚 **Title:** ${noteInfo.title}\n📖 **Subject:** ${noteInfo.subject}\n👤 **Author:** ${noteInfo.authorName}\n📄 **File:** ${noteInfo.fileName}\n📊 **Size:** ${(noteInfo.fileSize / 1024 / 1024).toFixed(2)} MB\n⏰ **Uploaded:** ${new Date().toLocaleString()}`,
-          files: [attachment]
+        const message = await storageChannel.send({
+          content: `**Note Package Upload**\n📚 **Title:** ${noteInfo.title}\n📖 **Subject:** ${noteInfo.subject}\n👤 **Author:** ${noteInfo.authorName}\n📁 **Files:** ${noteInfo.fileCount} files\n📊 **Total Size:** ${(noteInfo.totalSize / 1024 / 1024).toFixed(2)} MB\n⏰ **Uploaded:** ${new Date().toLocaleString()}`,
+          files: attachments
         });
         
-        uploadedFiles.push(`/api/files/${message.id}`);
-        fileMessageIds.push(message.id);
+        // For admin uploads, all files are in one message
+        for (let i = 0; i < files.length; i++) {
+          uploadedFiles.push(`/api/files/${message.id}`);
+        }
+
+        const notePackageData = {
+          title: req.body.title,
+          description: req.body.description || null,
+          subject: req.body.subject,
+          authorId: user.id,
+          authorName: req.body.authorName || user.name,
+          files: uploadedFiles,
+          previewImage: uploadedFiles[0],
+          isApproved: true // Admin uploads are auto-approved
+        };
+
+        const validatedData = insertNotePackageSchema.parse(notePackageData);
+        const notePackage = await storage.createNotePackage(validatedData);
+        
+        res.status(201).json(notePackage);
+      } else {
+        // Regular user: Create pending note and send for approval
+        const pendingNoteData = {
+          title: req.body.title,
+          description: req.body.description || null,
+          subject: req.body.subject,
+          authorId: user.id,
+          authorName: req.body.authorName || user.name,
+          files: [], // Will be filled after Discord upload
+          previewImage: null
+        };
+        
+        // Upload files to approval channel for review
+        const approvalChannel = await discordClient.channels.fetch(DISCORD_APPROVAL_CHANNEL_ID) as TextChannel;
+        if (!approvalChannel) {
+          return res.status(500).json({ message: 'Approval channel not accessible' });
+        }
+        
+        const attachments = files.map(file => new AttachmentBuilder(file.buffer, { name: file.originalname }));
+        
+        const approveButton = new ButtonBuilder()
+          .setCustomId('approve_note')
+          .setLabel('Approve')
+          .setStyle(ButtonStyle.Success)
+          .setEmoji('✅');
+          
+        const rejectButton = new ButtonBuilder()
+          .setCustomId('reject_note')
+          .setLabel('Reject')
+          .setStyle(ButtonStyle.Danger)
+          .setEmoji('❌');
+          
+        const row = new ActionRowBuilder<ButtonBuilder>()
+          .addComponents(approveButton, rejectButton);
+        
+        const message = await approvalChannel.send({
+          content: `**Pending Note Package**\n📚 **Title:** ${pendingNoteData.title}\n📖 **Subject:** ${pendingNoteData.subject}\n👤 **Author:** ${pendingNoteData.authorName}\n📁 **Files:** ${files.length} files\n📊 **Total Size:** ${(files.reduce((sum, file) => sum + file.size, 0) / 1024 / 1024).toFixed(2)} MB\n⏰ **Submitted:** ${new Date().toLocaleString()}\n\n**Description:** ${pendingNoteData.description || 'None'}`,
+          files: attachments,
+          components: [row]
+        });
+        
+        // Store as pending note with Discord message ID
+        pendingNoteData.files = [`/api/files/${message.id}`];
+        pendingNoteData.previewImage = pendingNoteData.files[0];
+        
+        const validatedPendingData = insertPendingNoteSchema.parse(pendingNoteData);
+        const pendingNote = await storage.createPendingNote({
+          ...validatedPendingData,
+          discordMessageId: message.id
+        });
+        
+        res.status(202).json({ 
+          message: 'Note package submitted for approval',
+          pendingNote: { ...pendingNote, files: undefined } // Don't send files in response
+        });
       }
-
-      const notePackageData = {
-        title: req.body.title,
-        description: req.body.description || null,
-        subject: req.body.subject,
-        authorName: req.body.authorName,
-        files: uploadedFiles,
-        previewImage: uploadedFiles[0], // Use first file URL as preview
-      };
-
-      const validatedData = insertNotePackageSchema.parse(notePackageData);
-      const notePackage = await storage.createNotePackage(validatedData);
-      
-      res.status(201).json(notePackage);
     } catch (error) {
       console.error("Upload error:", error);
       res.status(500).json({ message: error instanceof Error ? error.message : "File upload failed" });
@@ -257,12 +553,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { messageId } = req.params;
       
-      const channel = await discordClient.channels.fetch(DISCORD_CHANNEL_ID) as TextChannel;
-      if (!channel) {
-        return res.status(404).json({ message: 'Discord channel not found' });
+      // Try storage channel first
+      let channel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
+      let message;
+      
+      try {
+        message = await channel.messages.fetch(messageId);
+      } catch {
+        // If not found in storage, try approval channel
+        channel = await discordClient.channels.fetch(DISCORD_APPROVAL_CHANNEL_ID) as TextChannel;
+        message = await channel.messages.fetch(messageId);
       }
-
-      const message = await channel.messages.fetch(messageId);
+      
       if (!message || message.attachments.size === 0) {
         return res.status(404).json({ message: 'File not found' });
       }
@@ -290,12 +592,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { messageId } = req.params;
       
-      const channel = await discordClient.channels.fetch(DISCORD_CHANNEL_ID) as TextChannel;
-      if (!channel) {
-        return res.status(404).json({ message: 'Discord channel not found' });
+      // Try storage channel first
+      let channel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
+      let message;
+      
+      try {
+        message = await channel.messages.fetch(messageId);
+      } catch {
+        // If not found in storage, try approval channel
+        channel = await discordClient.channels.fetch(DISCORD_APPROVAL_CHANNEL_ID) as TextChannel;
+        message = await channel.messages.fetch(messageId);
       }
-
-      const message = await channel.messages.fetch(messageId);
+      
       if (!message || message.attachments.size === 0) {
         return res.status(404).json({ message: 'File not found' });
       }
