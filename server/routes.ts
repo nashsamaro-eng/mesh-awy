@@ -196,7 +196,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Call OpenRouter API
       const API_KEY = process.env.OPENROUTER_API_KEY || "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";
-      const MODEL = "meta-llama/llama-3.3-70b-instruct:free";
+      const MODEL = "google/gemma-3n-e4b-it:free";
       
       const systemPrompt = `You are an AI assistant helping Egyptian Thanawya Aama (secondary school) students. You can communicate in both Arabic and English. Your role is to help students understand concepts in chemistry, physics, mathematics, biology, Arabic, English, history, and geography. Always provide clear, educational responses that are appropriate for high school level students in Egypt. Be encouraging and supportive in your responses.`;
 
