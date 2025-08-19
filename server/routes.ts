@@ -227,21 +227,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }),
       });
 
+      // Handle all non-200 responses
+      if (response.status === 429) {
+        return res.status(429).json({ message: "Rate limit reached. Please wait a moment before sending another message." });
+      }
+      if (response.status === 500) {
+        return res.status(500).json({ message: "AI service is temporarily unavailable. Please try again in a moment." });
+      }
+      if (response.status === 401) {
+        return res.status(500).json({ message: "AI service configuration error. Please contact support." });
+      }
+      if (response.status === 402) {
+        return res.status(500).json({ message: "AI service quota exceeded. Please try again later." });
+      }
       if (!response.ok) {
         console.error(`OpenRouter API error: ${response.status}`);
-        if (response.status === 429) {
-          return res.status(429).json({ message: "Rate limit reached. Please wait a moment before sending another message." });
-        }
-        if (response.status === 500) {
-          return res.status(500).json({ message: "AI service is temporarily unavailable. Please try again in a moment." });
-        }
-        if (response.status === 401) {
-          return res.status(500).json({ message: "AI service configuration error. Please contact support." });
-        }
-        if (response.status === 402) {
-          return res.status(500).json({ message: "AI service quota exceeded. Please try again later." });
-        }
-        return res.status(500).json({ message: `AI service error. Please try again later.` });
+        return res.status(500).json({ message: "AI service error. Please try again later." });
       }
 
       const data = await response.json();
@@ -253,9 +254,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         response: aiResponse,
       });
 
-      res.json({ response: aiResponse, id: chatMessage.id });
+      return res.json({ response: aiResponse, id: chatMessage.id });
     } catch (error) {
       console.error("Chat error:", error);
+      
+      // Check if response was already sent
+      if (res.headersSent) {
+        return;
+      }
+      
+      // Handle specific error types
+      if (error instanceof Error && error.message.includes("Rate limit")) {
+        return res.status(429).json({ message: "Rate limit reached. Please wait a moment before sending another message." });
+      }
+      
       res.status(500).json({ message: "Failed to process chat message" });
     }
   });
