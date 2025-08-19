@@ -205,7 +205,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Call OpenRouter API
-      const API_KEY = process.env.OPENROUTER_API_KEY || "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";
+      const API_KEY = process.env.OPENROUTER_API_KEY || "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";
       const MODEL = "openai/gpt-oss-20b:free";
       
       const systemPrompt = `You are an AI assistant helping Egyptian Thanawya Aama (secondary school) students. You can communicate in both Arabic and English. Your role is to help students understand concepts in chemistry, physics, mathematics, biology, Arabic, English, history, and geography. Always provide clear, educational responses that are appropriate for high school level students in Egypt. Be encouraging and supportive in your responses.`;
