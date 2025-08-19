@@ -186,12 +186,12 @@ export default function Study() {
             <div className="flex flex-col sm:flex-row gap-4">
               <div className="flex-1">
                 <Label className="text-sm font-medium text-slate-700 mb-2 block">Subject</Label>
-                <Select value={subjectFilter} onValueChange={setSubjectFilter} data-testid="select-subject-filter">
+                <Select value={subjectFilter || "all"} onValueChange={(value) => setSubjectFilter(value === "all" ? "" : value)} data-testid="select-subject-filter">
                   <SelectTrigger>
                     <SelectValue placeholder="All Subjects" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">All Subjects</SelectItem>
+                    <SelectItem value="all">All Subjects</SelectItem>
                     {SUBJECTS.map((subject) => (
                       <SelectItem key={subject} value={subject}>
                         {subjectLabels[subject]}
