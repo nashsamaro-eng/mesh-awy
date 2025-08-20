@@ -50,6 +50,10 @@ export function useAuth() {
     mutationFn: logoutUser,
     onSuccess: () => {
       queryClient.setQueryData(['user'], null);
+      // Clear welcome animation flag so new users see the animation
+      sessionStorage.removeItem('hasSeenWelcomeAnimation');
+      // Force a page reload to completely reset state
+      window.location.reload();
       toast({
         title: "Logged out",
         description: "You have been logged out successfully.",
