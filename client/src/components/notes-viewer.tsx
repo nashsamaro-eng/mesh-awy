@@ -9,9 +9,11 @@ interface FileDisplayProps {
   alt: string;
   className?: string;
   'data-testid'?: string;
+  messageId?: string;
+  fileIndex?: number;
 }
 
-function FileDisplay({ fileUrl, alt, className, 'data-testid': testId }: FileDisplayProps) {
+function FileDisplay({ fileUrl, alt, className, 'data-testid': testId, messageId, fileIndex }: FileDisplayProps) {
   const [actualUrl, setActualUrl] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -20,8 +22,24 @@ function FileDisplay({ fileUrl, alt, className, 'data-testid': testId }: FileDis
     const fetchFileUrl = async () => {
       try {
         setLoading(true);
-        const messageId = fileUrl.split('/').pop();
-        const response = await fetch(`/api/files/${messageId}`);
+        let apiUrl = '';
+        
+        if (fileUrl.includes('/api/files/')) {
+          const urlMessageId = fileUrl.split('/').pop();
+          if (fileIndex !== undefined) {
+            apiUrl = `/api/files/${urlMessageId}?index=${fileIndex}`;
+          } else {
+            apiUrl = `/api/files/${urlMessageId}`;
+          }
+        } else if (messageId && fileIndex !== undefined) {
+          apiUrl = `/api/files/${messageId}?index=${fileIndex}`;
+        } else {
+          setActualUrl(fileUrl);
+          setLoading(false);
+          return;
+        }
+
+        const response = await fetch(apiUrl);
         if (response.ok) {
           const data = await response.json();
           setActualUrl(data.url);
@@ -35,13 +53,8 @@ function FileDisplay({ fileUrl, alt, className, 'data-testid': testId }: FileDis
       }
     };
 
-    if (fileUrl.includes('/api/files/')) {
-      fetchFileUrl();
-    } else {
-      setActualUrl(fileUrl);
-      setLoading(false);
-    }
-  }, [fileUrl]);
+    fetchFileUrl();
+  }, [fileUrl, messageId, fileIndex]);
 
   if (loading) {
     return (
@@ -77,16 +90,46 @@ interface NotesViewerProps {
 
 export function NotesViewer({ open, onOpenChange, notePackage }: NotesViewerProps) {
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
+  const [allFiles, setAllFiles] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && notePackage) {
       setCurrentImageIndex(0);
+      fetchAllFiles();
     }
-  }, [open]);
+  }, [open, notePackage]);
+
+  const fetchAllFiles = async () => {
+    if (!notePackage) return;
+    
+    setLoading(true);
+    try {
+      // Get the Discord message ID from the first file URL
+      const messageId = notePackage.files[0]?.split('/').pop();
+      if (messageId) {
+        const response = await fetch(`/api/files/${messageId}/all`);
+        if (response.ok) {
+          const data = await response.json();
+          setAllFiles(data.files || []);
+        } else {
+          // Fallback to the original files array
+          setAllFiles(notePackage.files || []);
+        }
+      } else {
+        setAllFiles(notePackage.files || []);
+      }
+    } catch (error) {
+      console.error('Error fetching all files:', error);
+      setAllFiles(notePackage.files || []);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   if (!notePackage) return null;
 
-  const files = notePackage.files || [];
+  const files = allFiles.length > 0 ? allFiles : notePackage.files || [];
 
   const nextImage = () => {
     setCurrentImageIndex((prev) => (prev + 1) % files.length);
@@ -96,27 +139,28 @@ export function NotesViewer({ open, onOpenChange, notePackage }: NotesViewerProp
     setCurrentImageIndex((prev) => (prev - 1 + files.length) % files.length);
   };
 
-  const downloadFile = async (fileUrl: string, fileName: string) => {
+  const downloadFile = async (fileIndex: number, fileName: string) => {
     try {
-      // Extract message ID from Discord file URL
-      const messageId = fileUrl.split('/').pop();
-      const downloadUrl = `/api/download/${messageId}`;
-      
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const messageId = notePackage.files[0]?.split('/').pop();
+      if (messageId) {
+        const downloadUrl = `/api/download/${messageId}?index=${fileIndex}`;
+        
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
     } catch (error) {
       console.error('Download failed:', error);
     }
   };
 
   const downloadAll = () => {
-    files.forEach((fileUrl, index) => {
+    files.forEach((_, index) => {
       setTimeout(() => {
-        downloadFile(fileUrl, `${notePackage.title}_${index + 1}`);
+        downloadFile(index, `${notePackage.title}_${index + 1}`);
       }, index * 500); // Stagger downloads
     });
   };
@@ -144,13 +188,19 @@ export function NotesViewer({ open, onOpenChange, notePackage }: NotesViewerProp
           {/* Main Image Display */}
           <div className="flex-1 overflow-hidden relative bg-slate-50">
             <div className="h-full flex items-center justify-center p-4">
-              {files.length > 0 && (
+              {loading ? (
+                <div className="text-slate-500">Loading files...</div>
+              ) : files.length > 0 ? (
                 <FileDisplay 
                   fileUrl={files[currentImageIndex]}
                   alt={`Note ${currentImageIndex + 1}`}
                   className="max-w-full max-h-full object-contain"
                   data-testid="img-current-note"
+                  messageId={notePackage.files[0]?.split('/').pop()}
+                  fileIndex={currentImageIndex}
                 />
+              ) : (
+                <div className="text-slate-500">No files available</div>
               )}
             </div>
 
@@ -190,7 +240,7 @@ export function NotesViewer({ open, onOpenChange, notePackage }: NotesViewerProp
           {files.length > 1 && (
             <div className="w-24 bg-slate-50 border-l border-slate-200 overflow-y-auto">
               <div className="p-2 space-y-2">
-                {files.map((fileUrl, index) => (
+                {files.map((_, index) => (
                   <div
                     key={index}
                     className={`w-full h-16 bg-white border rounded cursor-pointer hover:border-blue-400 transition-colors ${
@@ -200,9 +250,11 @@ export function NotesViewer({ open, onOpenChange, notePackage }: NotesViewerProp
                     data-testid={`thumbnail-${index}`}
                   >
                     <FileDisplay
-                      fileUrl={fileUrl}
+                      fileUrl=""
                       alt={`Thumbnail ${index + 1}`}
                       className="w-full h-full object-cover rounded"
+                      messageId={notePackage.files[0]?.split('/').pop()}
+                      fileIndex={index}
                     />
                   </div>
                 ))}

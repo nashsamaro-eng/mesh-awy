@@ -8,13 +8,14 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { uploadNotePackage } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { LoadingSpinner } from "./ui/loading-spinner";
 import { SUBJECTS } from "@shared/schema";
 import { Upload, X } from "lucide-react";
+import { useAuth } from "@/hooks/useAuth";
 
 const uploadSchema = z.object({
   title: z.string().min(1, "Title is required"),
@@ -46,6 +47,7 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
 
   const form = useForm<UploadFormData>({
     resolver: zodResolver(uploadSchema),
@@ -53,19 +55,35 @@ export function UploadModal({ open, onOpenChange }: UploadModalProps) {
       title: "",
       description: "",
       subject: undefined,
-      authorName: "",
+      authorName: user?.name || "",
       files: [],
     },
   });
 
+  // Update author name when user changes
+  useEffect(() => {
+    if (user?.name) {
+      form.setValue('authorName', user.name);
+    }
+  }, [user?.name, form]);
+
   const uploadMutation = useMutation({
     mutationFn: uploadNotePackage,
-    onSuccess: () => {
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['/api/note-packages'] });
-      toast({
-        title: "Success!",
-        description: "Your notes have been uploaded successfully.",
-      });
+      queryClient.invalidateQueries({ queryKey: ['/api/user/notes'] });
+      
+      if (data.pendingNote) {
+        toast({
+          title: "Notes Submitted for Review!",
+          description: "Your notes have been uploaded and are being reviewed by our team. They will be approved shortly.",
+        });
+      } else {
+        toast({
+          title: "Success!",
+          description: "Your notes have been uploaded and approved successfully.",
+        });
+      }
       handleClose();
     },
     onError: (error) => {
