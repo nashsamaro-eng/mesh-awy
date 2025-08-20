@@ -875,6 +875,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Get user's notes (approved, pending, rejected)
+  app.get("/api/user/notes", requireAuth, async (req: any, res) => {
+    try {
+      const userId = req.user.id;
+      
+      // Get approved notes
+      const approvedNotes = await storage.getNotePackagesByAuthor(userId, true);
+      
+      // Get pending notes
+      const pendingNotes = await storage.getPendingNotesByAuthor(userId);
+      
+      // Get rejected notes (we'll track these in the future)
+      const rejectedNotes: any[] = []; // Placeholder for now
+      
+      res.json({
+        approved: approvedNotes,
+        pending: pendingNotes,
+        rejected: rejectedNotes
+      });
+    } catch (error) {
+      console.error('Error fetching user notes:', error);
+      res.status(500).json({ message: "Failed to fetch user notes" });
+    }
+  });
+
   const httpServer = createServer(app);
   return httpServer;
 }

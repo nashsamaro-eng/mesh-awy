@@ -9,10 +9,12 @@ import { Badge } from "@/components/ui/badge";
 import { useQuery } from "@tanstack/react-query";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { UploadModal } from "@/components/upload-modal";
+import { YourNotesModal } from "@/components/your-notes-modal";
 import { NotesViewer } from "@/components/notes-viewer";
 import { ArrowLeft, Plus, FlaskConical, Atom, Calculator, Dna, Globe, History, BookOpen, FileText, Search } from "lucide-react";
 import type { NotePackage } from "@shared/schema";
 import { SUBJECTS } from "@shared/schema";
+import { useAuth } from "@/hooks/useAuth";
 
 interface PreviewImageProps {
   src: string;
@@ -117,7 +119,9 @@ const InstagramIcon = () => (
 );
 
 export default function Study() {
+  const { user } = useAuth();
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [yourNotesModalOpen, setYourNotesModalOpen] = useState(false);
   const [selectedPackage, setSelectedPackage] = useState<NotePackage | null>(null);
   const [notesViewerOpen, setNotesViewerOpen] = useState(false);
   const [subjectFilter, setSubjectFilter] = useState<string>("");
@@ -183,14 +187,27 @@ export default function Study() {
               </Link>
               <h1 className="text-2xl font-bold text-slate-800">FahemYasta</h1>
             </div>
-            <Button
-              onClick={() => setUploadModalOpen(true)}
-              className="bg-blue-600 hover:bg-blue-700 flex items-center gap-2"
-              data-testid="button-upload-notes"
-            >
-              <Plus className="h-4 w-4" />
-              Upload Notes
-            </Button>
+            <div className="flex items-center gap-3">
+              {user && (
+                <Button
+                  onClick={() => setYourNotesModalOpen(true)}
+                  variant="outline"
+                  className="flex items-center gap-2"
+                  data-testid="button-your-notes"
+                >
+                  <FileText className="h-4 w-4" />
+                  Your Notes
+                </Button>
+              )}
+              <Button
+                onClick={() => user ? setUploadModalOpen(true) : window.location.href = '/auth'}
+                className="bg-blue-600 hover:bg-blue-700 flex items-center gap-2"
+                data-testid="button-upload-notes"
+              >
+                <Plus className="h-4 w-4" />
+                {user ? 'Upload Notes' : 'Login to Upload'}
+              </Button>
+            </div>
           </div>
         </div>
       </nav>
@@ -313,9 +330,12 @@ export default function Study() {
                subjectFilter ? "Try adjusting your filters or upload some notes to get started." : 
                "Upload some notes to get started."}
             </p>
-            <Button onClick={() => setUploadModalOpen(true)} data-testid="button-upload-from-empty">
+            <Button 
+              onClick={() => user ? setUploadModalOpen(true) : window.location.href = '/auth'} 
+              data-testid="button-upload-from-empty"
+            >
               <Plus className="h-4 w-4 mr-2" />
-              Upload Notes
+              {user ? 'Upload Notes' : 'Login to Upload'}
             </Button>
           </div>
         )}
@@ -336,6 +356,11 @@ export default function Study() {
       <UploadModal 
         open={uploadModalOpen} 
         onOpenChange={setUploadModalOpen} 
+      />
+      
+      <YourNotesModal
+        open={yourNotesModalOpen}
+        onOpenChange={setYourNotesModalOpen}
       />
       
       <NotesViewer

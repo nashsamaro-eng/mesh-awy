@@ -1,12 +1,12 @@
-
 import { randomUUID } from "crypto";
 import type { InsertUser, User, Session, InsertNotePackage, NotePackage, InsertChatMessage, ChatMessage, InsertPendingNote, PendingNote } from "@shared/schema";
+import { eq, desc, asc, and } from "drizzle-orm"; // Imported as requested, but not used in current in-memory implementation
 
 // In-memory storage for sessions since we're using Discord for user data
 const sessions = new Map<string, Session>();
 const chatMessages: ChatMessage[] = [];
-const pendingNotes = new Map<string, PendingNote & { discordMessageId: string }>();
-const notePackages = new Map<string, NotePackage>();
+const pendingNotes = new Map<string, PendingNote & { discordMessageId: string, authorId?: string }>();
+const notePackages = new Map<string, NotePackage & { authorId?: string }>;
 
 export class DiscordStorage {
   // User management (Discord-based)
@@ -64,7 +64,7 @@ export class DiscordStorage {
   }
 
   // Note package management (Discord-based)
-  async createNotePackage(notePackageData: InsertNotePackage, createdAt?: Date): Promise<NotePackage> {
+  async createNotePackage(notePackageData: InsertNotePackage & { authorId?: string }, createdAt?: Date): Promise<NotePackage> {
     const notePackage = {
       id: randomUUID(),
       ...notePackageData,
@@ -72,8 +72,9 @@ export class DiscordStorage {
       previewImage: notePackageData.previewImage || null,
       isApproved: notePackageData.isApproved === undefined ? false : notePackageData.isApproved,
       createdAt: createdAt || new Date(),
+      authorId: notePackageData.authorId // Added authorId
     };
-    notePackages.set(notePackage.id, notePackage);
+    notePackages.set(notePackage.id, notePackage as NotePackage & { authorId?: string });
     console.log(`Created note package ${notePackage.id}`);
     return notePackage;
   }
@@ -84,29 +85,29 @@ export class DiscordStorage {
 
   async getNotePackages(subject?: string, sortBy?: 'newest' | 'oldest', approvedOnly?: boolean): Promise<NotePackage[]> {
     let packages = Array.from(notePackages.values());
-    
+
     if (approvedOnly) {
       packages = packages.filter(pkg => pkg.isApproved);
     }
-    
+
     if (subject) {
       packages = packages.filter(pkg => pkg.subject === subject);
     }
-    
+
     packages.sort((a, b) => {
       const dateA = new Date(a.createdAt).getTime();
       const dateB = new Date(b.createdAt).getTime();
       return sortBy === 'oldest' ? dateA - dateB : dateB - dateA;
     });
-    
+
     return packages;
   }
 
-  async updateNotePackage(id: string, data: Partial<NotePackage>): Promise<NotePackage | undefined> {
+  async updateNotePackage(id: string, data: Partial<NotePackage> & { authorId?: string }): Promise<NotePackage | undefined> {
     const existing = notePackages.get(id);
     if (existing) {
       const updated = { ...existing, ...data };
-      notePackages.set(id, updated);
+      notePackages.set(id, updated as NotePackage & { authorId?: string });
       return updated;
     }
     return undefined;
@@ -118,18 +119,19 @@ export class DiscordStorage {
   }
 
   // Pending notes management
-  async createPendingNote(noteData: InsertPendingNote & { discordMessageId: string }): Promise<PendingNote> {
+  async createPendingNote(noteData: InsertPendingNote & { discordMessageId: string, authorId?: string }): Promise<PendingNote> {
     const pendingNote = {
       id: randomUUID(),
       ...noteData,
       createdAt: new Date(),
+      authorId: noteData.authorId // Added authorId
     };
     pendingNotes.set(pendingNote.id, pendingNote);
     console.log(`Created pending note ${pendingNote.id} with Discord message ${noteData.discordMessageId}`);
     return pendingNote;
   }
 
-  async getPendingNotes(): Promise<(PendingNote & { discordMessageId: string })[]> {
+  async getPendingNotes(): Promise<(PendingNote & { discordMessageId: string, authorId?: string })[]> {
     return Array.from(pendingNotes.values());
   }
 
@@ -138,7 +140,7 @@ export class DiscordStorage {
     console.log(`Deleted pending note ${id}`);
   }
 
-  async findPendingNoteByDiscordMessageId(messageId: string): Promise<(PendingNote & { discordMessageId: string }) | undefined> {
+  async findPendingNoteByDiscordMessageId(messageId: string): Promise<(PendingNote & { discordMessageId: string, authorId?: string }) | undefined> {
     return Array.from(pendingNotes.values()).find(note => note.discordMessageId === messageId);
   }
 
@@ -155,6 +157,36 @@ export class DiscordStorage {
 
   async getChatMessages(): Promise<ChatMessage[]> {
     return chatMessages;
+  }
+
+  // Methods to fetch user notes by author
+  async getNotePackagesByAuthor(authorId: string, approvedOnly: boolean = false): Promise<NotePackage[]> {
+    let packages = Array.from(notePackages.values()).filter(pkg => pkg.authorId === authorId);
+
+    if (approvedOnly) {
+      packages = packages.filter(pkg => pkg.isApproved);
+    }
+
+    packages.sort((a, b) => {
+      const dateA = new Date(a.createdAt).getTime();
+      const dateB = new Date(b.createdAt).getTime();
+      return desc(dateA) - desc(dateB); // Simulate desc order
+    });
+
+    return packages;
+  }
+
+  async getPendingNotesByAuthor(authorId: string): Promise<PendingNote[]> {
+    const pending = Array.from(pendingNotes.values()).filter(note => note.authorId === authorId);
+    
+    // Simulate desc order for createdAt
+    pending.sort((a, b) => {
+      const dateA = new Date(a.createdAt).getTime();
+      const dateB = new Date(b.createdAt).getTime();
+      return desc(dateA) - desc(dateB);
+    });
+    
+    return pending;
   }
 }
 
