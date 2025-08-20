@@ -234,9 +234,23 @@ async function syncNotesFromDiscord() {
   try {
     console.log('Syncing note packages from Discord...');
 
-    const channel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
+    // Sync from storage channel (approved notes)
+    await syncFromChannel(DISCORD_STORAGE_CHANNEL_ID, true);
+    
+    // Sync from approval channel (pending notes)
+    await syncFromChannel(DISCORD_APPROVAL_CHANNEL_ID, false);
+
+  } catch (error) {
+    console.error('Error syncing from Discord:', error);
+  }
+}
+
+// Helper function to sync from a specific channel
+async function syncFromChannel(channelId: string, isApproved: boolean) {
+  try {
+    const channel = await discordClient.channels.fetch(channelId) as TextChannel;
     if (!channel) {
-      console.error('Discord channel not found for syncing');
+      console.error(`Discord channel ${channelId} not found for syncing`);
       return;
     }
 
@@ -267,7 +281,9 @@ async function syncNotesFromDiscord() {
       // Parse both old format and new format messages
       let titleMatch, subjectMatch, authorMatch, descriptionMatch;
       
-      if (message.content.includes('**Note Package Upload**') || message.content.includes('**Approved Note Package**')) {
+      if (message.content.includes('**Note Package Upload**') || 
+          message.content.includes('**Approved Note Package**') ||
+          message.content.includes('**Pending Note Package**')) {
         // New format
         titleMatch = message.content.match(/\*\*Title:\*\* (.+)/);
         subjectMatch = message.content.match(/\*\*Subject:\*\* (.+)/);
@@ -286,38 +302,73 @@ async function syncNotesFromDiscord() {
         const authorName = authorMatch[1].trim();
         const description = descriptionMatch ? descriptionMatch[1].trim() : null;
 
-        // Check if this note package already exists in our storage
-        const existingPackages = await storage.getNotePackages();
-        const exists = existingPackages.some(pkg => 
-          pkg.title === title && 
-          pkg.subject === subject && 
-          pkg.authorName === authorName &&
-          pkg.files.some(file => file.includes(message.id))
-        );
+        // Check status from message content
+        const isApprovedMessage = message.content.includes('✅ **APPROVED**');
+        const isRejectedMessage = message.content.includes('❌ **REJECTED**');
+        
+        if (isApproved) {
+          // Storage channel - check if already exists
+          const existingPackages = await storage.getNotePackages();
+          const exists = existingPackages.some(pkg => 
+            pkg.title === title && 
+            pkg.subject === subject && 
+            pkg.authorName === authorName &&
+            pkg.files.some(file => file.includes(message.id))
+          );
 
-        if (!exists) {
-          // Create note package from Discord message
-          const notePackageData = {
-            title: title,
-            description: description,
-            subject: subject,
-            authorId: randomUUID(), // Generate UUID for legacy messages
-            authorName: authorName,
-            files: [`/api/files/${message.id}`],
-            previewImage: `/api/files/${message.id}`,
-            isApproved: true // Messages in storage channel are approved
-          };
+          if (!exists) {
+            // Create multiple file URLs for all attachments
+            const attachmentCount = message.attachments.size;
+            const files = Array.from({ length: attachmentCount }, (_, index) => `/api/files/${message.id}?index=${index}`);
+            
+            const notePackageData = {
+              title: title,
+              description: description,
+              subject: subject,
+              authorId: randomUUID(), // Generate UUID for legacy messages
+              authorName: authorName,
+              files: files,
+              previewImage: `/api/files/${message.id}?index=0`, // First file as preview
+              isApproved: true
+            };
 
-          await storage.createNotePackage(notePackageData, message.createdAt);
-          syncedCount++;
-          console.log(`Synced note package: ${title} by ${authorName}`);
+            await storage.createNotePackage(notePackageData, message.createdAt);
+            syncedCount++;
+            console.log(`Synced approved note package: ${title} by ${authorName} (${attachmentCount} files)`);
+          }
+        } else {
+          // Approval channel - track pending notes unless already approved/rejected
+          if (!isApprovedMessage && !isRejectedMessage) {
+            const existingPending = await storage.findPendingNoteByDiscordMessageId(message.id);
+            
+            if (!existingPending) {
+              // Create multiple file URLs for all attachments
+              const attachmentCount = message.attachments.size;
+              const files = Array.from({ length: attachmentCount }, (_, index) => `/api/files/${message.id}?index=${index}`);
+              
+              const pendingNoteData = {
+                title: title,
+                description: description,
+                subject: subject,
+                authorId: randomUUID(),
+                authorName: authorName,
+                files: files,
+                previewImage: `/api/files/${message.id}?index=0`,
+                discordMessageId: message.id
+              };
+
+              await storage.createPendingNote(pendingNoteData);
+              syncedCount++;
+              console.log(`Synced pending note: ${title} by ${authorName} (${attachmentCount} files)`);
+            }
+          }
         }
       }
     }
 
-    console.log(`Successfully synced ${syncedCount} note packages from Discord storage channel.`);
+    console.log(`Successfully synced ${syncedCount} ${isApproved ? 'approved' : 'pending'} notes from Discord channel.`);
   } catch (error) {
-    console.error('Error syncing from Discord:', error);
+    console.error(`Error syncing from channel ${channelId}:`, error);
   }
 }
 
@@ -631,13 +682,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         };
 
         const message = await storageChannel.send({
-          content: `**Note Package Upload**\n📚 **Title:** ${noteInfo.title}\n📖 **Subject:** ${noteInfo.subject}\n👤 **Author:** ${noteInfo.authorName}\n📁 **Files:** ${noteInfo.fileCount} files\n📊 **Total Size:** ${(noteInfo.totalSize / 1024 / 1024).toFixed(2)} MB\n⏰ **Uploaded:** ${new Date().toLocaleString()}`,
+          content: `**Note Package Upload**\n📚 **Title:** ${noteInfo.title}\n📖 **Subject:** ${noteInfo.subject}\n👤 **Author:** ${noteInfo.authorName}\n📁 **Files:** ${noteInfo.fileCount} files\n📊 **Total Size:** ${(noteInfo.totalSize / 1024 / 1024).toFixed(2)} MB\n⏰ **Uploaded:** ${new Date().toLocaleString()}\n\n**Description:** ${req.body.description || 'None'}`,
           files: attachments
         });
 
-        // For admin uploads, all files are in one message
+        // Create file URLs for each attachment with index
         for (let i = 0; i < files.length; i++) {
-          uploadedFiles.push(`/api/files/${message.id}`);
+          uploadedFiles.push(`/api/files/${message.id}?index=${i}`);
         }
 
         const notePackageData = {
@@ -696,9 +747,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           components: [row]
         });
 
-        // Store as pending note with Discord message ID
-        pendingNoteData.files = [`/api/files/${message.id}`];
-        pendingNoteData.previewImage = pendingNoteData.files[0];
+        // Store as pending note with Discord message ID - create file URLs for each attachment
+        const fileUrls = Array.from({ length: files.length }, (_, index) => `/api/files/${message.id}?index=${index}`);
+        pendingNoteData.files = fileUrls;
+        pendingNoteData.previewImage = fileUrls[0];
 
         const validatedPendingData = insertPendingNoteSchema.parse(pendingNoteData);
         const pendingNote = await storage.createPendingNote({
@@ -721,6 +773,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/download/:messageId', async (req, res) => {
     try {
       const { messageId } = req.params;
+      const { index } = req.query;
 
       // Try storage channel first
       let channel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
@@ -738,7 +791,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: 'File not found' });
       }
 
-      const attachment = message.attachments.first();
+      let attachment;
+      if (index !== undefined) {
+        // Get specific file by index
+        const attachmentArray = Array.from(message.attachments.values());
+        const fileIndex = parseInt(index as string, 10);
+        
+        if (fileIndex < 0 || fileIndex >= attachmentArray.length) {
+          return res.status(404).json({ message: 'File index out of range' });
+        }
+        attachment = attachmentArray[fileIndex];
+      } else {
+        // Get first file (default behavior)
+        attachment = message.attachments.first();
+      }
+
       if (!attachment) {
         return res.status(404).json({ message: 'No attachment found' });
       }
@@ -760,6 +827,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/api/files/:messageId', async (req, res) => {
     try {
       const { messageId } = req.params;
+      const { index } = req.query;
 
       // Try storage channel first
       let channel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
@@ -777,15 +845,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: 'File not found' });
       }
 
-      const attachment = message.attachments.first();
-      if (!attachment) {
-        return res.status(404).json({ message: 'No attachment found' });
-      }
+      if (index !== undefined) {
+        // Get specific file by index
+        const attachmentArray = Array.from(message.attachments.values());
+        const fileIndex = parseInt(index as string, 10);
+        
+        if (fileIndex < 0 || fileIndex >= attachmentArray.length) {
+          return res.status(404).json({ message: 'File index out of range' });
+        }
 
-      res.json({ url: attachment.url, name: attachment.name });
+        const attachment = attachmentArray[fileIndex];
+        res.json({ url: attachment.url, name: attachment.name });
+      } else {
+        // Get first file (default behavior)
+        const attachment = message.attachments.first();
+        if (!attachment) {
+          return res.status(404).json({ message: 'No attachment found' });
+        }
+        res.json({ url: attachment.url, name: attachment.name });
+      }
     } catch (error) {
       console.error('File fetch error:', error);
       res.status(500).json({ message: 'Failed to fetch file' });
+    }
+  });
+
+  // Get all files URLs from a Discord message
+  app.get('/api/files/:messageId/all', async (req, res) => {
+    try {
+      const { messageId } = req.params;
+
+      // Try storage channel first
+      let channel = await discordClient.channels.fetch(DISCORD_STORAGE_CHANNEL_ID) as TextChannel;
+      let message;
+
+      try {
+        message = await channel.messages.fetch(messageId);
+      } catch {
+        // If not found in storage, try approval channel
+        channel = await discordClient.channels.fetch(DISCORD_APPROVAL_CHANNEL_ID) as TextChannel;
+        message = await channel.messages.fetch(messageId);
+      }
+
+      if (!message || message.attachments.size === 0) {
+        return res.status(404).json({ message: 'Files not found' });
+      }
+
+      const attachments = Array.from(message.attachments.values());
+      const files = attachments.map((attachment, index) => ({
+        url: attachment.url,
+        name: attachment.name,
+        index: index
+      }));
+
+      res.json({ files: files.map(f => f.url), count: files.length, details: files });
+    } catch (error) {
+      console.error('Files fetch error:', error);
+      res.status(500).json({ message: 'Failed to fetch files' });
     }
   });
 
